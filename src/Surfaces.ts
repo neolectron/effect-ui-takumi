@@ -93,18 +93,20 @@ export class Surfaces extends Context.Service<
         { concurrency: 'unbounded' },
       );
       // Recorded and published in one step, so a subscriber's snapshot and its frames never miss one.
-      yield* Effect.sync(() =>
+      yield* Effect.sync(() => {
+        // A surface removed while it was drawing stays removed.
+        const live = new Set(host.current().map((markup) => markup.surface));
         batch.forEach(({ surface }, index) => {
           const image = images[index];
-          if (image === undefined) return;
+          if (image === undefined || !live.has(surface)) return;
           const before = shown.get(surface);
           shown.set(surface, image);
           if (before?.width !== image.width || before.height !== image.height)
             return void PubSub.publishUnsafe(frames, { surface, image, damage: undefined });
           const moved = damage(before, image);
           if (moved) PubSub.publishUnsafe(frames, { surface, image, damage: moved });
-        }),
-      );
+        });
+      });
     });
     yield* Queue.take(wake).pipe(Effect.andThen(paint), Effect.forever, Effect.forkScoped);
     yield* PubSub.take(batches).pipe(
