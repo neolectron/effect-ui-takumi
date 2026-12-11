@@ -1,0 +1,6 @@
+engineStrict: true
+strictDepBuilds: true
+allowBuilds:
+  # The Stream Deck example's HID driver ships prebuilt binaries; nothing else builds.
+  node-hid: true
+  '@julusian/jpeg-turbo': false

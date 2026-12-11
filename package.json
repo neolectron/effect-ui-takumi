@@ -1,0 +1,50 @@
+{
+  "name": "@neolectron/effect-ui-takumi",
+  "version": "0.1.0",
+  "description": "Render effect/ui HTML components to images with Takumi, with per-surface dirty tracking and damage rectangles.",
+  "license": "MIT",
+  "repository": "github:neolectron/effect-ui-takumi",
+  "files": [
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*.ts": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsc",
+    "test": "vitest run",
+    "lint": "oxlint src",
+    "format": "oxfmt --check .",
+    "format:fix": "oxfmt .",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm test",
+    "bench": "node bench/bench.ts",
+    "dashboard": "node examples/dashboard/main.ts",
+    "streamdeck": "node examples/streamdeck/main.ts"
+  },
+  "dependencies": {
+    "@takumi-rs/core": "2.22.1"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/tsgo": "0.74.4",
+    "@effect/vitest": "4.2.0",
+    "@elgato-stream-deck/node": "7.9.0",
+    "@types/node": "24.19.4",
+    "effect": "4.2.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-plugin-effect": "0.32.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "effect": "4.2.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.9.0"
+}
