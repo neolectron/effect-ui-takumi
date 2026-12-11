@@ -1,4 +1,17 @@
-import { Cache, Context, Duration, Effect, Exit, FileSystem, Layer, Schema } from 'effect';
+import {
+  Cache,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  FiberSet,
+  FileSystem,
+  Layer,
+  PubSub,
+  Schedule,
+  Schema,
+  type Scope,
+} from 'effect';
 import { HttpClient } from 'effect/http';
 import type { Size } from './Host.ts';
 import type { Image } from './Image.ts';
@@ -73,6 +86,11 @@ export class Raster extends Context.Service<
       format: Format,
       quality?: number,
     ) => Effect.Effect<Uint8Array, RasterError>;
+    /**
+     * Subscribes to remote images that failed and have now downloaded, by
+     * URL: whatever draws them should be drawn again.
+     */
+    readonly available: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
   }
 >()('@neolectron/effect-ui-takumi/Raster') {
   static readonly layer = (options: RasterOptions = {}) =>
@@ -106,8 +124,12 @@ export class Raster extends Context.Service<
 
         // Each remote image is downloaded once and handed to every render that
         // draws it. One that can't be fetched is left out of the picture, and
-        // tried again after `imageRetry`.
+        // tried again every `imageRetry` until it downloads; then `available`
+        // says so, for the surfaces that draw it to be drawn again.
         const retry = options.imageRetry ?? '1 minute';
+        const available = yield* PubSub.unbounded<string>();
+        const retrying = new Set<string>();
+        const retries = yield* FiberSet.make();
         const downloads = yield* Cache.makeWith(
           (url: string) =>
             http.get(url).pipe(
@@ -121,13 +143,37 @@ export class Raster extends Context.Service<
             timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : retry),
           },
         );
+        const retryLater = (src: string) =>
+          retrying.has(src)
+            ? Effect.void
+            : Effect.andThen(
+                Effect.sync(() => retrying.add(src)),
+                FiberSet.run(
+                  retries,
+                  Effect.sleep(retry).pipe(
+                    Effect.andThen(
+                      // Forget the cached failure, then download it anew.
+                      Cache.invalidate(downloads, src).pipe(
+                        Effect.andThen(Cache.get(downloads, src)),
+                        Effect.retry(Schedule.spaced(retry)),
+                      ),
+                    ),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        retrying.delete(src);
+                        PubSub.publishUnsafe(available, src);
+                      }),
+                    ),
+                  ),
+                ),
+              );
         const fetched = (html: string) =>
           Effect.forEach(
             images(html),
             (src) =>
               Cache.get(downloads, src).pipe(
                 Effect.map((data) => [{ src, data }]),
-                Effect.orElseSucceed(() => []),
+                Effect.catch(() => Effect.as(retryLater(src), [])),
               ),
             { concurrency: 'unbounded' },
           ).pipe(Effect.map((entries) => entries.flat()));
@@ -155,6 +201,7 @@ export class Raster extends Context.Service<
             }),
           );
         return Raster.of({
+          available: PubSub.subscribe(available),
           rgba: (html, size, css) =>
             Effect.map(render(html, size, css, 'raw'), (data) => ({
               width: size.width,

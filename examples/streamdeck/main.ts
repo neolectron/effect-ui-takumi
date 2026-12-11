@@ -6,7 +6,7 @@ import { Clock, DateTime, Effect, Layer, Schema, Stream } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Renderer, Subscription, UiSchema } from 'effect/ui';
 import { Html } from 'effect/ui/html';
-import { crop } from '../../src/Image.ts';
+import { bounds, crop } from '../../src/Image.ts';
 import { Surfaces } from '../../src/Surfaces.ts';
 
 const css = `
@@ -79,20 +79,17 @@ const program = Effect.gen(function* () {
   yield* Renderer.mount(Deck, {}, surfaces.root);
   yield* surfaces.frames.pipe(
     Stream.runForEach((frame) =>
-      Effect.promise(() => {
+      Effect.promise(async () => {
+        if (frame._tag === 'Removed') return;
         if (frame.surface !== 'strip')
           return deck.fillKeyBuffer(Number(frame.surface.slice(4)), frame.image.data, {
             format: 'rgba',
           });
         // The strip takes any rectangle: only the pixels that changed travel over USB.
-        const rect = frame.damage ?? {
-          x: 0,
-          y: 0,
-          width: frame.image.width,
-          height: frame.image.height,
-        };
-        const { data, width, height } = crop(frame.image, rect);
-        return deck.fillLcdRegion(0, rect.x, rect.y, data, { format: 'rgba', width, height });
+        for (const rect of frame.damage ?? [bounds(frame.image)]) {
+          const { data, width, height } = crop(frame.image, rect);
+          await deck.fillLcdRegion(0, rect.x, rect.y, data, { format: 'rgba', width, height });
+        }
       }),
     ),
   );

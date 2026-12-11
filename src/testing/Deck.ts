@@ -4,7 +4,7 @@ import { HttpClient, HttpClientResponse } from 'effect/http';
 import { UiSchema } from 'effect/ui';
 import { Html } from 'effect/ui/html';
 import { SurfaceHost } from '../Host.ts';
-import type { Frame } from '../Image.ts';
+import type { Drawn, Frame } from '../Image.ts';
 import { Raster } from '../Raster.ts';
 import { Surfaces } from '../Surfaces.ts';
 
@@ -19,6 +19,8 @@ export const Message = UiSchema.TaggedEnum({
   Stamped: { stamp: Schema.Int },
   /** A note nobody shows. */
   Noted: {},
+  /** A key was hidden or shown again: its surface goes or comes back. */
+  Toggled: { index: Schema.Int },
 });
 
 /** Keys of 48 px showing a count each, plus a strip 96×24 showing their total and a stamp colour. */
@@ -27,12 +29,19 @@ export const Deck = Html.component({
   model: Schema.Struct({
     counts: Schema.Array(Schema.Int),
     on: Schema.Array(Schema.Boolean),
+    hidden: Schema.Array(Schema.Boolean),
     stamp: Schema.Int,
     notes: Schema.Int,
   }),
   message: Message,
 }).make({
-  init: () => ({ counts: [0, 0, 0, 0], on: [false, false, false, false], stamp: 0, notes: 0 }),
+  init: () => ({
+    counts: [0, 0, 0, 0],
+    on: [false, false, false, false],
+    hidden: [false, false, false, false],
+    stamp: 0,
+    notes: 0,
+  }),
   update: {
     Pressed: ($, { index }) =>
       $.evolve({ counts: (counts) => counts.map((n, at) => (at === index ? n + 1 : n)) }),
@@ -42,26 +51,35 @@ export const Deck = Html.component({
       $.evolve({ on: (on) => on.map((value, at) => (at === index ? !value : value)) }),
     Stamped: ($, { stamp }) => $.evolve({ stamp: () => stamp }),
     Noted: ($) => $.evolve({ notes: (n) => n + 1 }),
+    Toggled: ($, { index }) =>
+      $.evolve({ hidden: (hidden) => hidden.map((value, at) => (at === index ? !value : value)) }),
   },
   view: (h, model) =>
     h.div.children(
-      ...model.counts.map((count, index) =>
-        h.div
-          .attr('data-surface', `key:${index}`)
-          .class(model.on[index] ? 'key on' : 'key')
-          .on('pointerdown', Message.Pressed({ index }))
-          .on('contextmenu', Message.Held({ index }))
-          .on('keydown', ({ key }) =>
-            key === 'n' ? Message.Noted() : Message.Typed({ index, digit: Number(key) }),
-          )
-          .children(h.span.class('count').children(String(count))),
+      ...model.counts.flatMap((count, index) =>
+        model.hidden[index]
+          ? []
+          : h.div
+              .attr('data-surface', `key:${index}`)
+              .class(model.on[index] ? 'key on' : 'key')
+              .on('pointerdown', Message.Pressed({ index }))
+              .on('contextmenu', Message.Held({ index }))
+              .on('keydown', ({ key }) =>
+                key === 'n' ? Message.Noted() : Message.Typed({ index, digit: Number(key) }),
+              )
+              .children(h.span.class('count').children(String(count))),
       ),
       h.div
         .attr('data-surface', 'strip')
         .attr('data-width', '96')
         .attr('data-height', '24')
         .class('strip')
-        .on('keydown', ({ key }) => Message.Stamped({ stamp: Number(key) }))
+        // `h2` hides or shows key 2; a number sets the stamp.
+        .on('keydown', ({ key }) =>
+          key.startsWith('h')
+            ? Message.Toggled({ index: Number(key.slice(1)) })
+            : Message.Stamped({ stamp: Number(key) }),
+        )
         .children(
           h.span.class('stamp').style({
             backgroundColor: `rgb(${model.stamp % 256}, ${(model.stamp >> 8) % 256}, 9)`,
@@ -79,17 +97,20 @@ export const css = `
 `;
 
 /** An HTTP client answering from `routes`, 404 elsewhere, recording each request. */
-export const fakeHttp = (routes: Record<string, () => Uint8Array>, requests: Array<string>) =>
+export const fakeHttp = (
+  routes: Record<string, () => Uint8Array | undefined>,
+  requests: Array<string>,
+) =>
   Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
       Effect.sync(() => {
         requests.push(url.toString());
-        const body = routes[url.toString()];
+        const body = routes[url.toString()]?.();
         return HttpClientResponse.fromWeb(
           request,
           body
-            ? new Response(new Uint8Array(body()), { status: 200 })
+            ? new Response(new Uint8Array(body), { status: 200 })
             : new Response('gone', { status: 404 }),
         );
       }),
@@ -115,8 +136,33 @@ export const collect = Effect.gen(function* () {
   return queue;
 });
 
-/** Takes `count` frames. */
+/** Takes `count` frames, each one a surface drawn. */
 export const take = (queue: Queue.Queue<Frame>, count: number) =>
-  Effect.forEach(Array.from({ length: count }), () => Queue.take(queue));
+  Effect.forEach(Array.from({ length: count }), () => Effect.map(Queue.take(queue), drawn));
+
+/** The frame, which must be a surface drawn. */
+export const drawn = (frame: Frame | undefined): Drawn => {
+  if (frame?._tag !== 'Drawn') throw new Error(`expected a drawn surface, got ${frame?._tag}`);
+  return frame;
+};
+
+/**
+ * Changes the strip's stamp to a new value and returns every frame up to and
+ * including the strip showing it: as the last change, its frame comes after
+ * the frames of every change before it.
+ */
+export const settle = (surfaces: Surfaces['Service'], queue: Queue.Queue<Frame>, stamp: number) =>
+  Effect.gen(function* () {
+    surfaces.fire('strip', 'keydown', { key: String(stamp) });
+    const frames: Array<Frame> = [];
+    for (;;) {
+      const frame = yield* Queue.take(queue);
+      frames.push(frame);
+      if (frame._tag !== 'Drawn' || frame.surface !== 'strip') continue;
+      const at = (12 * 96 + 6) * 4;
+      const [red, green] = frame.image.data.subarray(at, at + 2);
+      if (red === stamp % 256 && green === stamp >> 8) return frames;
+    }
+  });
 
 export { SurfaceHost };

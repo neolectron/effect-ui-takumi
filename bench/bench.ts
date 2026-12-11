@@ -5,7 +5,7 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Clock, Console, Effect, Layer, Queue, Stream } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Renderer } from 'effect/ui';
-import { damage, type Frame } from '../src/Image.ts';
+import { bounds, damage, type Frame } from '../src/Image.ts';
 import { Raster } from '../src/Raster.ts';
 import { Surfaces } from '../src/Surfaces.ts';
 import { css as deckCss, Deck } from '../src/testing/Deck.ts';
@@ -118,10 +118,12 @@ const pipeline = Effect.gen(function* () {
     yield* surfaces.setCss(`${deckCss} .strip { color: rgb(0, ${100 + n * 5}, 0); }`);
     const frame = yield* Queue.take(frames);
     published += (yield* Queue.clear(frames)).length + 1;
+    if (frame._tag === 'Removed') continue;
     pixels += frame.image.width * frame.image.height;
-    damaged += frame.damage
-      ? frame.damage.width * frame.damage.height
-      : frame.image.width * frame.image.height;
+    damaged += (frame.damage ?? [bounds(frame.image)]).reduce(
+      (sum, rect) => sum + rect.width * rect.height,
+      0,
+    );
   }
   yield* Console.log(
     `| 20 restyles touching only the strip: surfaces drawn | ${20 * 5} |\n| frames published | ${published} |\n| strip pixels written, with damage vs whole | ${damaged} vs ${pixels} (${((100 * damaged) / pixels).toFixed(0)}%) |`,

@@ -100,12 +100,14 @@ const program = Effect.gen(function* () {
     Stream.zipWithIndex,
     Stream.runForEach(([frame, index]) =>
       Effect.gen(function* () {
+        if (frame._tag === 'Removed') return;
         const { width, height } = frame.image;
-        const rect = frame.damage ?? { x: 0, y: 0, width, height };
-        const share = ((100 * rect.width * rect.height) / (width * height)).toFixed(1);
+        const rects = frame.damage ?? [{ x: 0, y: 0, width, height }];
+        const pixels = rects.reduce((sum, rect) => sum + rect.width * rect.height, 0);
+        const share = ((100 * pixels) / (width * height)).toFixed(1);
         yield* fs.writeFile(`out/card-${index}.png`, yield* surfaces.encode(frame.surface, 'png'));
         yield* Console.log(
-          `frame ${index}: ${frame.damage ? 'damage' : 'whole'} ${rect.width}×${rect.height} at (${rect.x}, ${rect.y}), ${share}% of the card`,
+          `frame ${index}: ${frame.damage ? 'damage' : 'whole'} ${rects.map((r) => `${r.width}×${r.height} at (${r.x}, ${r.y})`).join(', ')}: ${share}% of the card`,
         );
       }),
     ),

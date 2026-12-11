@@ -18,15 +18,24 @@ export const Image = Schema.Struct({
 export type Image = typeof Image.Type;
 
 /**
- * A surface drawn anew. `damage` bounds the pixels that changed since the
- * previous frame of the same surface; `undefined` means the whole image (a
- * first draw, a new size, or after `invalidate`).
+ * A surface drawn anew. `damage` holds up to three rectangles covering the
+ * pixels that changed since the previous frame of the same surface;
+ * `undefined` means the whole image (a first draw, a new size, a surface
+ * added again, or after `invalidate`).
  */
-export const Frame = Schema.Struct({
+export const Drawn = Schema.TaggedStruct('Drawn', {
   surface: Schema.String,
   image: Image,
-  damage: Schema.UndefinedOr(Rect),
+  damage: Schema.UndefinedOr(Schema.Array(Rect)),
 });
+export type Drawn = typeof Drawn.Type;
+
+/** A surface that is no longer drawn: the view stopped marking it. */
+export const Removed = Schema.TaggedStruct('Removed', { surface: Schema.String });
+export type Removed = typeof Removed.Type;
+
+/** What a consumer receives: a surface drawn, or gone. */
+export const Frame = Schema.Union([Drawn, Removed]);
 export type Frame = typeof Frame.Type;
 
 /** The whole of an image as a rectangle. */
@@ -42,35 +51,90 @@ const words = (data: Uint8Array) =>
     ? new Uint32Array(data.buffer, data.byteOffset, data.length / 4)
     : new Uint32Array(data.slice().buffer);
 
+/** Inclusive edges, cheaper to merge than x/y/width/height. */
+interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+const area = (box: Box) => (box.x1 - box.x0 + 1) * (box.y1 - box.y0 + 1);
+const union = (a: Box, b: Box): Box => ({
+  x0: Math.min(a.x0, b.x0),
+  y0: Math.min(a.y0, b.y0),
+  x1: Math.max(a.x1, b.x1),
+  y1: Math.max(a.y1, b.y1),
+});
+/** How many pixels merging two boxes adds beyond the two of them. */
+const growth = (a: Box, b: Box) => area(union(a, b)) - area(a) - area(b);
+
+/** Merges the pair of boxes whose union grows least. */
+const mergeCheapest = (boxes: Array<Box>) => {
+  let best = Infinity;
+  let [i, j] = [0, 1];
+  for (let p = 0; p < boxes.length; p++)
+    for (let q = p + 1; q < boxes.length; q++) {
+      const cost = growth(boxes[p] as Box, boxes[q] as Box);
+      if (cost < best) [best, i, j] = [cost, p, q];
+    }
+  boxes[i] = union(boxes[i] as Box, boxes[j] as Box);
+  boxes.splice(j, 1);
+  return best;
+};
+
+/** Changed pixels closer than this on a row belong to one span. */
+const gap = 8;
 /**
- * The smallest rectangle holding every pixel that differs between two images
- * of the same size, or `undefined` when they are identical. Rows are compared
- * a pixel (one 32-bit word) at a time, and only the columns not yet known to
- * differ are scanned from each side.
+ * What one more rectangle costs a consumer, in pixels: a write has a fixed
+ * cost (a USB transfer, a draw call), so two boxes become one when the union
+ * adds fewer pixels than this.
  */
-export const damage = (before: Image, after: Image): Rect | undefined => {
+const overhead = 256;
+
+/**
+ * Rectangles covering every pixel that differs between two images of the
+ * same size, at most `max` of them; empty when the images are identical.
+ *
+ * Each row is cut into spans of changed pixels. A span joins the boxes as one
+ * of its own, and when there are more than `max`, the two whose union grows
+ * least are merged, as Slint's partial renderer does: a span under a box
+ * joins it for free, while changes far apart stay apart. At the end, boxes
+ * are merged while their union adds fewer than `overhead` pixels to the two
+ * (LVGL's rule, plus the fixed cost of a write), so overlapping, touching or
+ * close boxes become one. Every edge of every box has a changed pixel on it.
+ */
+export const damage = (before: Image, after: Image, max = 3): ReadonlyArray<Rect> => {
   const { width, height } = after;
   const a = words(before.data);
   const b = words(after.data);
-  let top = -1;
-  let bottom = -1;
-  let left = width;
-  let right = -1;
+  const boxes: Array<Box> = [];
   for (let y = 0; y < height; y++) {
     const row = y * width;
-    let from = 0;
-    while (from < width && a[row + from] === b[row + from]) from++;
-    if (from === width) continue;
-    let to = width - 1;
-    while (to > right && a[row + to] === b[row + to]) to--;
-    if (top < 0) top = y;
-    bottom = y;
-    if (from < left) left = from;
-    if (to > right) right = to;
+    let x = 0;
+    for (;;) {
+      while (x < width && a[row + x] === b[row + x]) x++;
+      if (x >= width) break;
+      const start = x;
+      let end = x;
+      for (x++; x < width && x - end <= gap; x++) if (a[row + x] !== b[row + x]) end = x;
+      boxes.push({ x0: start, y0: y, x1: end, y1: y });
+      if (boxes.length > max) mergeCheapest(boxes);
+      x = end + 1;
+    }
   }
-  return top < 0
-    ? undefined
-    : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+  while (boxes.length > 1) {
+    const kept = boxes.slice();
+    if (mergeCheapest(boxes) > overhead) {
+      boxes.splice(0, boxes.length, ...kept);
+      break;
+    }
+  }
+  return boxes.map((box) => ({
+    x: box.x0,
+    y: box.y0,
+    width: box.x1 - box.x0 + 1,
+    height: box.y1 - box.y0 + 1,
+  }));
 };
 
 /** The pixels of `rect` in `image`, as an image of their own. */

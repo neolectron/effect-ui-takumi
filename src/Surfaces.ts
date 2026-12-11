@@ -1,14 +1,14 @@
 import { Context, Effect, Layer, PubSub, Queue, Stream } from 'effect';
 import { SurfaceHost, type HostOptions, type Markup } from './Host.ts';
-import { damage, type Frame, type Image } from './Image.ts';
-import { Raster, RasterError, type Format, type RasterOptions } from './Raster.ts';
+import { damage, type Drawn, type Frame, type Image } from './Image.ts';
+import { images, Raster, RasterError, type Format, type RasterOptions } from './Raster.ts';
 
 /**
  * Draws an effect/ui view as images. Mount a component on `root`; every
  * element marked `data-surface="<name>"` becomes an image of its own (or the
  * whole view one image, when none is marked), and each change shows up on
- * `frames` as just the surfaces it changed, with the rectangle of pixels that
- * moved.
+ * `frames` as just the surfaces it changed, with the rectangles of pixels
+ * that moved, or as a surface removed.
  */
 export class Surfaces extends Context.Service<
   Surfaces,
@@ -17,11 +17,12 @@ export class Surfaces extends Context.Service<
     readonly root: unknown;
     /**
      * Every surface as drawn now, whole, then each one drawn anew once its
-     * pixels differ from its previous frame, with the rectangle that moved.
+     * pixels differ from its previous frame, with the rectangles that moved,
+     * or removed once the view no longer marks it.
      */
     readonly frames: Stream.Stream<Frame>;
     /** Every surface as last drawn, whole (`damage` undefined). */
-    readonly current: Effect.Effect<ReadonlyArray<Frame>>;
+    readonly current: Effect.Effect<ReadonlyArray<Drawn>>;
     /** The stylesheet every surface is drawn with. */
     readonly css: Effect.Effect<string>;
     /** Replaces the stylesheet and redraws every surface; only those whose pixels change come out. */
@@ -60,9 +61,15 @@ export class Surfaces extends Context.Service<
         Effect.sync(() => {
           for (const name of removed) {
             pending.delete(name);
-            shown.delete(name);
+            // A surface the consumer never got needs no removal.
+            if (shown.delete(name))
+              PubSub.publishUnsafe(frames, { _tag: 'Removed', surface: name });
           }
-          for (const markup of drawn) pending.set(markup.surface, markup);
+          // A batch comes out in the order its surfaces last changed.
+          for (const markup of drawn) {
+            pending.delete(markup.surface);
+            pending.set(markup.surface, markup);
+          }
         }),
         Queue.offer(wake, undefined),
       );
@@ -71,13 +78,12 @@ export class Surfaces extends Context.Service<
     const paint = Effect.gen(function* () {
       const batch = [...pending.values()];
       pending.clear();
-      if (forget) {
-        forget = false;
-        shown.clear();
-      }
+      // After `invalidate`, every surface of this batch goes out whole.
+      const whole = forget;
+      forget = false;
       const style = css;
       // Rasterised together on Takumi's threads.
-      const images = yield* Effect.forEach(
+      const rendered = yield* Effect.forEach(
         batch,
         (markup) =>
           raster
@@ -97,14 +103,20 @@ export class Surfaces extends Context.Service<
         // A surface removed while it was drawing stays removed.
         const live = new Set(host.current().map((markup) => markup.surface));
         batch.forEach(({ surface }, index) => {
-          const image = images[index];
+          const image = rendered[index];
           if (image === undefined || !live.has(surface)) return;
-          const before = shown.get(surface);
+          const before = whole ? undefined : shown.get(surface);
           shown.set(surface, image);
           if (before?.width !== image.width || before.height !== image.height)
-            return void PubSub.publishUnsafe(frames, { surface, image, damage: undefined });
+            return void PubSub.publishUnsafe(frames, {
+              _tag: 'Drawn',
+              surface,
+              image,
+              damage: undefined,
+            });
           const moved = damage(before, image);
-          if (moved) PubSub.publishUnsafe(frames, { surface, image, damage: moved });
+          if (moved.length > 0)
+            PubSub.publishUnsafe(frames, { _tag: 'Drawn', surface, image, damage: moved });
         });
       });
     });
@@ -115,8 +127,23 @@ export class Surfaces extends Context.Service<
       Effect.forkScoped,
     );
 
+    // A remote image that failed has downloaded: the surfaces that draw it are drawn again.
+    const available = yield* raster.available;
+    yield* PubSub.take(available).pipe(
+      Effect.flatMap((url) =>
+        schedule(host.current().filter((markup) => images(markup.html).includes(url))),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
     const current = () =>
-      [...shown].map(([surface, image]): Frame => ({ surface, image, damage: undefined }));
+      [...shown].map(([surface, image]): Drawn => ({
+        _tag: 'Drawn',
+        surface,
+        image,
+        damage: undefined,
+      }));
 
     return Surfaces.of({
       root: host.root,

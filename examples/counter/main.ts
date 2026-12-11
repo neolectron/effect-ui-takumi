@@ -28,7 +28,7 @@ const program = Effect.gen(function* () {
     Stream.take(3),
     Stream.runForEach((frame) =>
       Effect.andThen(
-        Console.log(frame.surface, frame.damage ?? 'whole'),
+        Console.log(frame.surface, frame._tag === 'Drawn' ? (frame.damage ?? 'whole') : 'removed'),
         Effect.sync(() => surfaces.fire('key', 'pointerdown', {})),
       ),
     ),

@@ -5,6 +5,7 @@
   "categories": { "correctness": "error", "suspicious": "error", "perf": "warn" },
   "rules": {
     "eqeqeq": "error",
+    "no-underscore-dangle": "off",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
     "import/no-duplicates": "error",
