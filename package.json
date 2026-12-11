@@ -6,7 +6,8 @@
   "repository": "github:neolectron/effect-ui-takumi",
   "files": [
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "!src/testing"
   ],
   "type": "module",
   "exports": {
@@ -41,7 +42,7 @@
     "vitest": "5.1.2"
   },
   "peerDependencies": {
-    "effect": "4.2.0"
+    "effect": "4.2.x"
   },
   "engines": {
     "node": ">=24"
